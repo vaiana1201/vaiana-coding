@@ -123,21 +123,21 @@ export function PlacesPanel({
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-2 gap-3 xl:grid-cols-3 2xl:grid-cols-4">
         {projects.map((project) => {
           const isActive = project.path === activePath;
           const isBusy = busy === project.path;
           return (
             <div
               key={project.path}
-              className={`flex flex-col rounded-lg border p-3 transition-colors ${
+              className={`flex flex-col rounded-xl border p-4 transition-colors ${
                 isActive
                   ? "border-emerald-500/40 bg-emerald-500/[0.06]"
-                  : "border-white/10 bg-white/[0.03]"
+                  : "border-white/[0.07] bg-[#101317] hover:border-white/15"
               }`}
             >
               <div className="flex items-start gap-2.5">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-white/[0.06] text-zinc-300">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-white/[0.08] to-white/[0.02] text-zinc-300">
                   <Gamepad2 className="h-4 w-4" />
                 </div>
                 <div className="min-w-0 flex-1">
@@ -215,7 +215,7 @@ export function PlacesPanel({
         })}
 
         {creating ? (
-          <div className="flex min-h-[104px] flex-col justify-center gap-2 rounded-lg border border-white/10 bg-white/[0.03] p-3">
+          <div className="flex min-h-[120px] flex-col justify-center gap-2 rounded-xl border border-white/[0.07] bg-[#101317] p-4">
             <input
               autoFocus
               value={newName}
@@ -241,7 +241,7 @@ export function PlacesPanel({
         ) : (
           <button
             onClick={() => setCreating(true)}
-            className="flex min-h-[104px] flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-white/10 text-xs text-zinc-500 transition-colors hover:border-white/20 hover:text-zinc-300"
+            className="flex min-h-[120px] flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-white/10 text-xs text-zinc-500 transition-colors hover:border-emerald-500/30 hover:text-zinc-300"
           >
             <Plus className="h-4 w-4" />
             Nouveau jeu

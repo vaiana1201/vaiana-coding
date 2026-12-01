@@ -14,11 +14,11 @@
     "windows": [
       {
         "title": "Vaiana Coding",
-        "width": 1000,
-        "height": 720,
+        "width": 1280,
+        "height": 820,
         "resizable": true,
-        "minWidth": 700,
-        "minHeight": 500,
+        "minWidth": 900,
+        "minHeight": 600,
         "decorations": false,
         "center": true,
         "transparent": false
