@@ -2,16 +2,25 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Bot,
+  Box,
+  Brush,
+  Clapperboard,
   GitCommitHorizontal,
+  LayoutGrid,
   Loader2,
+  Map as MapIcon,
+  Maximize2,
+  Minimize2,
   Play,
   Plus,
   Send,
+  Shapes,
   Square,
   Wrench,
   X,
 } from "lucide-react";
 import { MAX_AGENTS, useAgents } from "@/hooks/useAgents";
+import type { Agent } from "@/hooks/useAgents";
 import type { RojoStatus } from "@/lib/types";
 
 interface GitInfo {
@@ -20,35 +29,57 @@ interface GitInfo {
   lastCommit: string | null;
 }
 
-const PLAYTEST_PROMPT = `Fais un playtest automatique du jeu dans Roblox Studio avec les outils MCP :
+const PLAYTEST_PROMPT = `Fais un playtest automatique du jeu dans Roblox Studio avec les outils MCP (suis le skill vaiana-visual-check) :
 1. Lance le playtest.
-2. Lis les logs et la sortie de Studio.
-3. Pour chaque erreur ou warning lié à nos scripts, trouve la cause et corrige le fichier.
-4. Relance le playtest pour vérifier.
-Répète jusqu'à ce qu'il n'y ait plus d'erreur (5 tours maximum), puis arrête le playtest et résume ce que tu as corrigé.`;
+2. Joue comme un joueur (déplacements, clics sur l'interface) et prends des captures.
+3. Lis la console de Studio.
+4. Pour chaque erreur, warning ou problème visuel lié à nos scripts, trouve la cause et corrige le fichier.
+5. Relance le playtest pour vérifier.
+Répète jusqu'à ce qu'il n'y ait plus de problème (5 tours maximum), puis arrête le playtest et résume ce que tu as corrigé.`;
 
-/** Starters that use Roblox Studio's own generation tools through the Studio MCP. */
-const CREATE_PRESETS: { label: string; text: string }[] = [
+/** Starters that prefill the focused agent's message box. */
+const PRESETS: { label: string; icon: typeof MapIcon; text: string; blender?: boolean }[] = [
   {
     label: "Map",
-    text: "Construis cette map dans Roblox Studio avec les outils de génération de Studio (scène, terrain, modèles), puis montre-moi une capture : ",
+    icon: MapIcon,
+    text: "Construis cette map (suis le skill vaiana-map-building, vérifie avec des captures sous plusieurs angles) : ",
+  },
+  {
+    label: "Interface",
+    icon: LayoutGrid,
+    text: "Crée cette interface propre, animée, avec des sons et qui marche sur téléphone (suis le skill vaiana-ui, montre-moi des captures) : ",
   },
   {
     label: "Modèle 3D",
-    text: "Génère ce modèle 3D avec l'outil de génération de mesh de Studio et place-le dans Workspace : ",
+    icon: Shapes,
+    text: "Crée ce modèle 3D et place-le dans Workspace, puis montre-moi une capture : ",
   },
   {
     label: "Texture",
-    text: "Génère cette texture ou ce matériau avec les outils de Studio et applique-le sur la sélection : ",
+    icon: Brush,
+    text: "Génère cette texture ou ce matériau avec les outils de Studio et applique-le (suis le skill vaiana-assets-textures) : ",
   },
   {
     label: "Animation",
-    text: "Génère cette animation avec l'outil d'animation de Studio et branche-la sur le personnage : ",
+    icon: Clapperboard,
+    text: "Crée cette animation avec VFX et sons, et vérifie-la en vidéo (suis le skill vaiana-animation-vfx-sound) : ",
+  },
+  {
+    label: "Blender",
+    icon: Box,
+    blender: true,
+    text: "Modélise ceci dans Blender (suis le skill vaiana-blender-models), regarde l'aperçu, puis importe-le dans Studio : ",
   },
 ];
 
-const BLENDER_PRESET =
-  "Modélise ceci dans Blender (low-poly, prêt pour Roblox), exporte le FBX et montre-moi où il est : ";
+type Columns = "auto" | 1 | 2 | 3;
+
+function gridColumns(count: number, columns: Columns): number {
+  if (columns !== "auto") return Math.min(columns, Math.max(count, 1));
+  if (count <= 1) return 1;
+  if (count <= 4) return 2;
+  return 3;
+}
 
 interface AgentsPanelProps {
   projectPath: string;
@@ -58,19 +89,22 @@ interface AgentsPanelProps {
 export function AgentsPanel({ projectPath, rojoStatus }: AgentsPanelProps) {
   const { agents, activeId, setActiveId, addAgent, removeAgent, send, stop } =
     useAgents(projectPath);
-  const [draft, setDraft] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [columns, setColumns] = useState<Columns>("auto");
+  const [maximized, setMaximized] = useState<string | null>(null);
   const [git, setGit] = useState<GitInfo | null>(null);
   const [gitBusy, setGitBusy] = useState(false);
   const [gitNote, setGitNote] = useState<string | null>(null);
   // undefined = still checking, null = not installed, string = path of blender.exe
   const [blender, setBlender] = useState<string | null | undefined>(undefined);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const inputs = useRef<Record<string, HTMLTextAreaElement | null>>({});
 
   const active = agents.find((a) => a.id === activeId) ?? agents[0];
   const busyCount = agents.filter((a) => a.busy).length;
-  // Studio can only run one playtest at a time, whoever asked for it.
   const playtester = agents.find((a) => a.playtesting) ?? null;
+  const shown = maximized ? agents.filter((a) => a.id === maximized) : agents;
+  const cols = gridColumns(shown.length, columns);
+  const rows = Math.ceil(shown.length / cols);
 
   async function refreshGit() {
     try {
@@ -80,7 +114,6 @@ export function AgentsPanel({ projectPath, rojoStatus }: AgentsPanelProps) {
     }
   }
 
-  // Refresh the Git status when the project changes and whenever an agent finishes.
   useEffect(() => {
     refreshGit();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -92,16 +125,25 @@ export function AgentsPanel({ projectPath, rojoStatus }: AgentsPanelProps) {
       .catch(() => setBlender(null));
   }, []);
 
-  // Keep the conversation scrolled to the bottom.
+  // A maximized agent that was closed: go back to the grid.
   useEffect(() => {
-    const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [active?.messages.length, activeId]);
+    if (maximized && !agents.some((a) => a.id === maximized)) setMaximized(null);
+  }, [agents, maximized]);
 
-  function handleSend() {
-    if (!active || active.busy || !draft.trim()) return;
-    send(active.id, draft);
-    setDraft("");
+  function setDraft(id: string, text: string) {
+    setDrafts((d) => ({ ...d, [id]: text }));
+  }
+
+  function handleSend(agent: Agent) {
+    const text = drafts[agent.id] ?? "";
+    if (agent.busy || !text.trim()) return;
+    send(agent.id, text);
+    setDraft(agent.id, "");
+  }
+
+  function applyPreset(text: string) {
+    setDraft(active.id, text);
+    requestAnimationFrame(() => inputs.current[active.id]?.focus());
   }
 
   async function handleCheckpoint() {
@@ -124,77 +166,261 @@ export function AgentsPanel({ projectPath, rojoStatus }: AgentsPanelProps) {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {/* Agent tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-2">
-        {agents.map((agent) => {
-          const isActive = agent.id === active.id;
-          return (
-            <div
-              key={agent.id}
-              className={`flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs transition-colors ${
-                isActive
-                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                  : "border-white/10 bg-white/[0.03] text-zinc-400 hover:text-zinc-200"
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      {/* Toolbar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <button
+          onClick={addAgent}
+          disabled={agents.length >= MAX_AGENTS}
+          className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-black transition-colors hover:bg-emerald-400 disabled:opacity-40"
+          title="Ajouter un agent qui travaille en parallèle"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          Agent
+        </button>
+
+        <div className="flex items-center rounded-lg border border-white/[0.07] bg-white/[0.02] p-0.5">
+          {(["auto", 1, 2, 3] as const).map((c) => (
+            <button
+              key={c}
+              onClick={() => {
+                setColumns(c);
+                setMaximized(null);
+              }}
+              className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                columns === c && !maximized
+                  ? "bg-white/10 text-zinc-100"
+                  : "text-zinc-500 hover:text-zinc-300"
               }`}
+              title={c === "auto" ? "Grille automatique" : `${c} colonne(s)`}
             >
-              <button
-                onClick={() => setActiveId(agent.id)}
-                className="flex items-center gap-1.5"
-              >
-                {agent.busy ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <Bot className="h-3 w-3" />
-                )}
-                {agent.name}
-              </button>
-              <button
-                onClick={() => removeAgent(agent.id)}
-                className="text-zinc-500 hover:text-red-400"
-                title="Fermer cet agent"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
+              {c === "auto" ? "Auto" : c}
+            </button>
+          ))}
+        </div>
+
+        <div className="mx-1 h-5 w-px bg-white/[0.07]" />
+
+        <button
+          onClick={() => send(active.id, PLAYTEST_PROMPT, { playtest: true })}
+          disabled={active.busy || playtester !== null}
+          className="flex items-center gap-1.5 rounded-lg border border-white/[0.07] bg-white/[0.02] px-2.5 py-1.5 text-xs text-zinc-300 transition-colors hover:bg-white/[0.06] disabled:opacity-40"
+          title={
+            playtester
+              ? `${playtester.name} fait déjà un playtest (un seul à la fois dans Studio)`
+              : `${active.name} lance le jeu, joue, lit les erreurs et corrige`
+          }
+        >
+          <Play className="h-3.5 w-3.5 text-emerald-400" />
+          Playtest auto
+        </button>
+
+        {PRESETS.map((preset) => {
+          const Icon = preset.icon;
+          const disabled = preset.blender && !blender;
+          return (
+            <button
+              key={preset.label}
+              onClick={() => applyPreset(preset.text)}
+              disabled={disabled}
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors disabled:opacity-40 ${
+                preset.blender
+                  ? "border-orange-400/25 bg-orange-400/[0.07] text-orange-200 hover:bg-orange-400/15"
+                  : "border-white/[0.07] bg-white/[0.02] text-zinc-300 hover:bg-white/[0.06]"
+              }`}
+              title={
+                disabled
+                  ? "Blender n'est pas installé sur ce PC : installe-le depuis blender.org puis relance l'app"
+                  : `Prépare la demande dans ${active.name} : complète puis envoie`
+              }
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {preset.label}
+            </button>
           );
         })}
-        {agents.length < MAX_AGENTS && (
+
+        <button
+          onClick={handleCheckpoint}
+          disabled={gitBusy}
+          className="ml-auto flex items-center gap-1.5 rounded-lg border border-white/[0.07] bg-white/[0.02] px-2.5 py-1.5 text-xs text-zinc-300 transition-colors hover:bg-white/[0.06] disabled:opacity-40"
+          title={`Enregistre l'état actuel du projet dans Git — ${
+            gitNote ??
+            (git === null
+              ? "Git introuvable"
+              : !git.isRepo
+                ? "pas encore de sauvegarde"
+                : `${git.changedFiles} fichier(s) modifié(s)${git.lastCommit ? ` · dernier : ${git.lastCommit}` : ""}`)
+          }`}
+        >
+          {gitBusy ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <GitCommitHorizontal className="h-3.5 w-3.5" />
+          )}
+          {gitNote ?? "Sauvegarder"}
+          {!gitNote && git?.isRepo && git.changedFiles > 0 && (
+            <span className="rounded-full bg-emerald-500/20 px-1.5 text-[10px] font-semibold text-emerald-300">
+              {git.changedFiles}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {rojoStatus !== "running" && (
+        <div className="shrink-0 rounded-lg border border-yellow-500/15 bg-yellow-500/[0.04] px-3 py-2 text-xs text-yellow-300/80">
+          Rojo est arrêté : clique sur « Start » en haut pour que le travail des agents arrive dans Studio.
+        </div>
+      )}
+
+      {/* Agent grid */}
+      <div
+        className="grid min-h-0 flex-1 gap-3"
+        style={{
+          gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+          gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
+        }}
+      >
+        {shown.map((agent) => (
+          <AgentPane
+            key={agent.id}
+            agent={agent}
+            focused={agent.id === active.id}
+            maximized={maximized === agent.id}
+            canMaximize={agents.length > 1}
+            draft={drafts[agent.id] ?? ""}
+            onDraft={(text) => setDraft(agent.id, text)}
+            onFocus={() => setActiveId(agent.id)}
+            onSend={() => handleSend(agent)}
+            onStop={() => stop(agent.id)}
+            onClose={() => removeAgent(agent.id)}
+            onToggleMaximize={() => setMaximized(maximized === agent.id ? null : agent.id)}
+            inputRef={(el) => {
+              inputs.current[agent.id] = el;
+            }}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+interface AgentPaneProps {
+  agent: Agent;
+  focused: boolean;
+  maximized: boolean;
+  canMaximize: boolean;
+  draft: string;
+  onDraft: (text: string) => void;
+  onFocus: () => void;
+  onSend: () => void;
+  onStop: () => void;
+  onClose: () => void;
+  onToggleMaximize: () => void;
+  inputRef: (el: HTMLTextAreaElement | null) => void;
+}
+
+function AgentPane({
+  agent,
+  focused,
+  maximized,
+  canMaximize,
+  draft,
+  onDraft,
+  onFocus,
+  onSend,
+  onStop,
+  onClose,
+  onToggleMaximize,
+  inputRef,
+}: AgentPaneProps) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [agent.messages.length, agent.busy]);
+
+  return (
+    <div
+      onMouseDown={onFocus}
+      className={`flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border bg-[#101317] transition-colors ${
+        focused
+          ? "border-emerald-500/40 shadow-[0_0_0_1px_rgba(16,185,129,0.15),0_8px_30px_-12px_rgba(16,185,129,0.25)]"
+          : "border-[#1c2026]"
+      }`}
+    >
+      {/* Header */}
+      <div
+        onDoubleClick={canMaximize ? onToggleMaximize : undefined}
+        className="flex shrink-0 items-center gap-2 border-b border-white/[0.06] px-3 py-2"
+      >
+        <div
+          className={`flex h-6 w-6 items-center justify-center rounded-md ${
+            agent.busy ? "bg-emerald-500/15 text-emerald-300" : "bg-white/[0.05] text-zinc-400"
+          }`}
+        >
+          {agent.busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Bot className="h-3.5 w-3.5" />}
+        </div>
+        <span className="text-xs font-semibold text-zinc-200">{agent.name}</span>
+        <span
+          className={`rounded-full px-1.5 py-0.5 text-[10px] ${
+            agent.playtesting
+              ? "bg-sky-500/15 text-sky-300"
+              : agent.busy
+                ? "bg-emerald-500/15 text-emerald-300"
+                : "bg-white/[0.05] text-zinc-500"
+          }`}
+        >
+          {agent.playtesting ? "Playtest" : agent.busy ? "Travaille" : "Prêt"}
+        </span>
+        <div className="ml-auto flex items-center gap-0.5">
+          {agent.busy && (
+            <button
+              onClick={onStop}
+              className="rounded-md p-1 text-red-400/80 transition-colors hover:bg-red-500/10 hover:text-red-300"
+              title="Arrêter cet agent"
+            >
+              <Square className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {canMaximize && (
+            <button
+              onClick={onToggleMaximize}
+              className="rounded-md p-1 text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200"
+              title={maximized ? "Revenir à la grille" : "Agrandir"}
+            >
+              {maximized ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            </button>
+          )}
           <button
-            onClick={addAgent}
-            className="flex shrink-0 items-center gap-1 rounded-md border border-dashed border-white/10 px-2.5 py-1.5 text-xs text-zinc-500 transition-colors hover:text-zinc-300"
-            title="Ajouter un agent qui travaille en parallèle"
+            onClick={onClose}
+            className="rounded-md p-1 text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-red-400"
+            title="Fermer cet agent"
           >
-            <Plus className="h-3 w-3" />
-            Agent
+            <X className="h-3.5 w-3.5" />
           </button>
-        )}
+        </div>
       </div>
 
       {/* Conversation */}
-      <div
-        ref={scrollRef}
-        className="min-h-0 flex-1 space-y-2 overflow-y-auto rounded-lg border border-white/10 bg-black/30 p-3"
-      >
-        {active.messages.length === 0 && (
-          <p className="text-xs leading-relaxed text-zinc-500">
-            Dis à l'agent ce que tu veux dans ton jeu. Il modifie les scripts du
-            projet et agit dans Roblox Studio. Ajoute d'autres agents pour
-            lancer plusieurs tâches en même temps : chacun travaille de son
-            côté, sans attendre les autres.
-            {rojoStatus !== "running" && (
-              <span className="mt-2 block text-yellow-400/80">
-                Rojo est arrêté : lance « Start Development » dans l'onglet
-                Launcher pour que les changements arrivent dans Studio.
-              </span>
-            )}
-          </p>
+      <div ref={scrollRef} className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-3 select-text">
+        {agent.messages.length === 0 && (
+          <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-400">
+              <Bot className="h-5 w-5" />
+            </div>
+            <p className="max-w-xs text-xs leading-relaxed text-zinc-500">
+              Dis à {agent.name} ce que tu veux dans ton jeu. Il code, agit dans Studio et vérifie son travail en
+              playtest. Ajoute d'autres agents pour lancer plusieurs tâches en même temps.
+            </p>
+          </div>
         )}
-        {active.messages.map((message, index) => {
+        {agent.messages.map((message, index) => {
           if (message.role === "user") {
             return (
               <div key={index} className="flex justify-end">
-                <div className="max-w-[85%] whitespace-pre-wrap rounded-lg bg-emerald-500/15 px-3 py-2 text-sm text-emerald-50">
+                <div className="max-w-[88%] whitespace-pre-wrap rounded-xl rounded-br-sm bg-emerald-500/15 px-3 py-2 text-[13px] text-emerald-50">
                   {message.text}
                 </div>
               </div>
@@ -202,10 +428,7 @@ export function AgentsPanel({ projectPath, rojoStatus }: AgentsPanelProps) {
           }
           if (message.role === "tool") {
             return (
-              <div
-                key={index}
-                className="flex items-center gap-1.5 truncate font-mono text-[11px] text-zinc-500"
-              >
+              <div key={index} className="flex items-center gap-1.5 font-mono text-[11px] text-zinc-500">
                 <Wrench className="h-3 w-3 shrink-0" />
                 <span className="truncate">{message.text}</span>
               </div>
@@ -215,7 +438,7 @@ export function AgentsPanel({ projectPath, rojoStatus }: AgentsPanelProps) {
             return (
               <div
                 key={index}
-                className="whitespace-pre-wrap rounded-md border border-red-500/20 bg-red-500/[0.05] px-3 py-2 text-xs text-red-400"
+                className="whitespace-pre-wrap rounded-lg border border-red-500/20 bg-red-500/[0.05] px-3 py-2 text-xs text-red-400"
               >
                 {message.text}
               </div>
@@ -224,122 +447,56 @@ export function AgentsPanel({ projectPath, rojoStatus }: AgentsPanelProps) {
           return (
             <div
               key={index}
-              className="max-w-[92%] whitespace-pre-wrap rounded-lg bg-white/[0.04] px-3 py-2 text-sm text-zinc-200"
+              className="max-w-[94%] whitespace-pre-wrap rounded-xl rounded-bl-sm bg-white/[0.04] px-3 py-2 text-[13px] leading-relaxed text-zinc-200"
             >
               {message.text}
             </div>
           );
         })}
-        {active.busy && (
-          <div className="flex items-center gap-2 text-xs text-zinc-500">
+        {agent.busy && (
+          <div className="flex items-center gap-2 text-[11px] text-zinc-500">
             <Loader2 className="h-3 w-3 animate-spin" />
-            {active.name} travaille...
+            {agent.name} travaille...
           </div>
         )}
       </div>
 
-      {/* Quick actions */}
-      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-        <button
-          onClick={() => send(active.id, PLAYTEST_PROMPT, { playtest: true })}
-          disabled={active.busy || playtester !== null}
-          className="flex items-center gap-1.5 rounded-md border border-white/10 bg-white/[0.03] px-2.5 py-1.5 text-zinc-300 transition-colors hover:bg-white/[0.06] disabled:opacity-50"
-          title={
-            playtester
-              ? `${playtester.name} fait déjà un playtest (un seul à la fois dans Studio)`
-              : "L'agent lance le jeu, lit les erreurs et les corrige"
-          }
-        >
-          <Play className="h-3 w-3" />
-          Playtest auto
-        </button>
-        <button
-          onClick={handleCheckpoint}
-          disabled={gitBusy}
-          className="flex items-center gap-1.5 rounded-md border border-white/10 bg-white/[0.03] px-2.5 py-1.5 text-zinc-300 transition-colors hover:bg-white/[0.06] disabled:opacity-50"
-          title="Enregistre l'état actuel du projet dans Git"
-        >
-          {gitBusy ? (
-            <Loader2 className="h-3 w-3 animate-spin" />
-          ) : (
-            <GitCommitHorizontal className="h-3 w-3" />
-          )}
-          Sauvegarder (Git)
-        </button>
-        {CREATE_PRESETS.map((preset) => (
-          <button
-            key={preset.label}
-            onClick={() => {
-              setDraft(preset.text);
-              inputRef.current?.focus();
-            }}
-            className="rounded-md border border-white/10 bg-white/[0.03] px-2.5 py-1.5 text-zinc-300 transition-colors hover:bg-white/[0.06]"
-            title="Prépare la demande : complète la description puis envoie"
-          >
-            {preset.label}
-          </button>
-        ))}
-        <button
-          onClick={() => {
-            setDraft(BLENDER_PRESET);
-            inputRef.current?.focus();
-          }}
-          disabled={!blender}
-          className="rounded-md border border-orange-400/30 bg-orange-400/10 px-2.5 py-1.5 text-orange-200 transition-colors hover:bg-orange-400/20 disabled:opacity-40"
-          title={
-            blender
-              ? `L'agent modélise dans Blender (${blender}) et exporte un FBX`
-              : "Blender n'est pas installé sur ce PC : installe-le depuis blender.org puis relance l'app"
-          }
-        >
-          Blender
-        </button>
-        <span className="truncate text-zinc-500">
-          {gitNote ??
-            (git === null
-              ? "Git introuvable"
-              : !git.isRepo
-                ? "Pas encore de sauvegarde Git"
-                : `${git.changedFiles} fichier(s) modifié(s)${
-                    git.lastCommit ? ` · dernier : ${git.lastCommit}` : ""
-                  }`)}
-        </span>
-      </div>
-
       {/* Input */}
-      <div className="mt-2 flex items-end gap-2">
-        <textarea
-          ref={inputRef}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              handleSend();
-            }
-          }}
-          rows={2}
-          placeholder={`Message pour ${active.name} (Entrée pour envoyer)`}
-          className="min-h-0 flex-1 resize-none rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-sm text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-emerald-500/40"
-        />
-        {active.busy ? (
-          <button
-            onClick={() => stop(active.id)}
-            className="flex h-10 items-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-3 text-sm font-semibold text-red-400 transition-colors hover:bg-red-500/20"
-          >
-            <Square className="h-4 w-4" />
-            Stop
-          </button>
-        ) : (
-          <button
-            onClick={handleSend}
-            disabled={!draft.trim()}
-            className="flex h-10 items-center gap-1.5 rounded-lg bg-emerald-500 px-3 text-sm font-semibold text-black transition-colors hover:bg-emerald-400 disabled:opacity-40"
-          >
-            <Send className="h-4 w-4" />
-            Envoyer
-          </button>
-        )}
+      <div className="shrink-0 border-t border-white/[0.06] p-2">
+        <div className="flex items-end gap-2 rounded-lg border border-white/[0.07] bg-black/30 p-1.5 focus-within:border-emerald-500/40">
+          <textarea
+            ref={inputRef}
+            value={draft}
+            onChange={(e) => onDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                onSend();
+              }
+            }}
+            rows={2}
+            placeholder={`Message pour ${agent.name}…`}
+            className="min-h-0 flex-1 resize-none bg-transparent px-1.5 py-1 text-[13px] text-zinc-100 outline-none placeholder:text-zinc-600"
+          />
+          {agent.busy ? (
+            <button
+              onClick={onStop}
+              className="flex h-8 w-8 items-center justify-center rounded-md border border-red-500/30 bg-red-500/10 text-red-400 transition-colors hover:bg-red-500/20"
+              title="Arrêter"
+            >
+              <Square className="h-3.5 w-3.5" />
+            </button>
+          ) : (
+            <button
+              onClick={onSend}
+              disabled={!draft.trim()}
+              className="flex h-8 w-8 items-center justify-center rounded-md bg-emerald-500 text-black transition-colors hover:bg-emerald-400 disabled:opacity-30"
+              title="Envoyer (Entrée)"
+            >
+              <Send className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

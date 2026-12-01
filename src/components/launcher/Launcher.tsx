@@ -1,15 +1,17 @@
 import { useState, useRef, useEffect } from "react";
 import { motion } from "framer-motion";
 import {
-  Play,
-  Square,
-  FolderOpen,
-  Plus,
-  ExternalLink,
-  Code2,
-  Loader2,
-  ChevronDown,
+  Bot,
   Check,
+  ChevronDown,
+  Code2,
+  ExternalLink,
+  Gamepad2,
+  Loader2,
+  Play,
+  Plus,
+  Square,
+  TerminalSquare,
 } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
@@ -20,6 +22,7 @@ import { McpBanner, useMcpBanner } from "./McpBanner";
 import { SettingsPopover } from "./SettingsPopover";
 import { AgentsPanel } from "./AgentsPanel";
 import { PlacesPanel } from "./PlacesPanel";
+import { RoxlitIcon } from "../ToolIcons";
 import { TOOL_OPTIONS } from "@/lib/types";
 import type { ProjectEntry, RojoStatus, UpdateInfo } from "@/lib/types";
 
@@ -56,48 +59,32 @@ interface LauncherProps {
   onCreateGame: (name: string) => Promise<void>;
 }
 
-function StatusDot({ status }: { status: RojoStatus }) {
-  const colors: Record<string, string> = {
-    stopped: "bg-zinc-500",
-    starting: "bg-yellow-400 animate-pulse",
-    running: "bg-emerald-400",
-    error: "bg-red-400",
-  };
-  return <div className={`h-2 w-2 rounded-full ${colors[status] ?? "bg-zinc-500"}`} />;
-}
+type View = "agents" | "games" | "logs";
 
-function RojoStatusText({
-  status,
-  port,
-}: {
-  status: RojoStatus;
-  port: number | null;
-}) {
-  switch (status) {
-    case "stopped":
-      return <span className="text-zinc-500">Rojo stopped</span>;
-    case "starting":
-      return <span className="text-yellow-400">Starting Rojo...</span>;
-    case "running":
-      return (
-        <span className="text-emerald-400">
-          Rojo running
-          {port ? (
-            <>
-              {" on "}
-              <button
-                onClick={() => openExternal(`http://localhost:${port}`)}
-                className="underline decoration-emerald-400/50 hover:decoration-emerald-400 transition-colors"
-              >
-                localhost:{port}
-              </button>
-            </>
-          ) : ""}
-        </span>
-      );
-    case "error":
-      return <span className="text-red-400">Rojo error</span>;
-  }
+const NAV: { id: View; label: string; icon: typeof Bot }[] = [
+  { id: "agents", label: "Agents", icon: Bot },
+  { id: "games", label: "Mes jeux", icon: Gamepad2 },
+  { id: "logs", label: "Logs", icon: TerminalSquare },
+];
+
+function RojoPill({ status, port }: { status: RojoStatus; port: number | null }) {
+  const styles: Record<RojoStatus, { dot: string; text: string; label: string }> = {
+    stopped: { dot: "bg-zinc-500", text: "text-zinc-400", label: "Rojo arrêté" },
+    starting: { dot: "bg-yellow-400 animate-pulse", text: "text-yellow-300", label: "Démarrage…" },
+    running: { dot: "bg-emerald-400", text: "text-emerald-300", label: "Synchro active" },
+    error: { dot: "bg-red-400", text: "text-red-300", label: "Erreur Rojo" },
+  };
+  const s = styles[status] ?? styles.stopped;
+  return (
+    <button
+      onClick={() => status === "running" && port && openExternal(`http://localhost:${port}`)}
+      className={`flex items-center gap-2 rounded-full border border-white/[0.07] bg-white/[0.02] px-3 py-1 text-[11px] ${s.text}`}
+      title={status === "running" && port ? `Rojo sur localhost:${port}` : undefined}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${s.dot}`} />
+      {s.label}
+    </button>
+  );
 }
 
 export function Launcher({
@@ -123,10 +110,9 @@ export function Launcher({
   const [editorLoading, setEditorLoading] = useState(false);
   const [projectDropdownOpen, setProjectDropdownOpen] = useState(false);
   const [appVersion, setAppVersion] = useState<string | null>(null);
-  const [view, setView] = useState<"games" | "agents" | "launcher">("games");
+  const [view, setView] = useState<View>("agents");
   const mcpBanner = useMcpBanner();
   const projectDropdownRef = useRef<HTMLDivElement>(null);
-  const hasMultipleProjects = allProjects.length > 1;
 
   useEffect(() => {
     getVersion().then(setAppVersion).catch(() => {});
@@ -137,251 +123,216 @@ export function Launcher({
     invoke("setup_studio_mcp", { aiTool: aiTool, projectPath: projectPath }).catch(() => {});
   }, [aiTool, projectPath]);
 
-  // Close project dropdown on outside click
   useEffect(() => {
     if (!projectDropdownOpen) return;
     function handleClick(e: MouseEvent) {
-      if (
-        projectDropdownRef.current &&
-        !projectDropdownRef.current.contains(e.target as Node)
-      ) {
+      if (projectDropdownRef.current && !projectDropdownRef.current.contains(e.target as Node)) {
         setProjectDropdownOpen(false);
       }
     }
     document.addEventListener("mousedown", handleClick);
     return () => document.removeEventListener("mousedown", handleClick);
   }, [projectDropdownOpen]);
-  const toolName =
-    TOOL_OPTIONS.find((t) => t.id === aiTool)?.name ?? "your AI tool";
+
+  const toolName = TOOL_OPTIONS.find((t) => t.id === aiTool)?.name ?? "your AI tool";
   const isRunning = rojoStatus === "running" || rojoStatus === "starting";
 
-  async function handleOpenEditor() {
+  function handleOpenEditor() {
     if (editorLoading) return;
     setEditorLoading(true);
     onOpenEditor();
-    // Cooldown to prevent spam
     setTimeout(() => setEditorLoading(false), 3000);
-  }
-
-  async function handleStartDev() {
-    if (isRunning) return;
-    onStartDevelopment();
   }
 
   return (
     <motion.div
-      className="flex min-h-0 flex-1 flex-col px-6 py-4"
+      className="flex min-h-0 flex-1"
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
-      transition={{ duration: 0.3 }}
+      transition={{ duration: 0.25 }}
     >
-      {/* Project info */}
-      <div className="flex items-start justify-between">
-        <div className="relative flex items-start gap-3" ref={projectDropdownRef}>
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-400">
-            <FolderOpen className="h-5 w-5" />
-          </div>
-          <div>
-            {hasMultipleProjects ? (
-              <button
-                onClick={() => setProjectDropdownOpen(!projectDropdownOpen)}
-                className="flex items-center gap-1 text-base font-semibold transition-colors hover:text-emerald-400"
-              >
-                {projectName}
-                <ChevronDown className={`h-4 w-4 text-zinc-500 transition-transform ${projectDropdownOpen ? "rotate-180" : ""}`} />
-              </button>
-            ) : (
-              <h2 className="text-base font-semibold">{projectName}</h2>
-            )}
-            <p className="mt-0.5 font-mono text-xs text-zinc-500">
-              {projectPath}
-            </p>
-            <p className="mt-0.5 text-xs text-zinc-500">{toolName}</p>
-          </div>
-
-          {/* Project dropdown */}
-          {projectDropdownOpen && (
-            <div className="absolute left-0 top-full z-10 mt-1 w-72 rounded-lg border border-white/10 bg-zinc-900 py-1 shadow-xl">
-              {allProjects.map((project) => {
-                const isActive = project.path === projectPath;
-                const projToolName =
-                  TOOL_OPTIONS.find((t) => t.id === project.aiTool)?.name ?? project.aiTool;
-                return (
-                  <button
-                    key={project.path}
-                    onClick={() => {
-                      if (!isActive) {
-                        onProjectSwitch(project);
-                      }
-                      setProjectDropdownOpen(false);
-                    }}
-                    className={`flex w-full items-center gap-3 px-3 py-2 text-left transition-colors ${
-                      isActive
-                        ? "bg-emerald-500/[0.05]"
-                        : "hover:bg-white/[0.03]"
-                    }`}
-                  >
-                    <div className="w-4 shrink-0">
-                      {isActive && (
-                        <Check className="h-3.5 w-3.5 text-emerald-400" />
-                      )}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className={`text-sm font-medium ${isActive ? "text-emerald-400" : ""}`}>
-                        {project.name}
-                      </div>
-                      <div className="truncate text-[11px] text-zinc-500">
-                        {project.path} · {projToolName}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
+      {/* Sidebar */}
+      <aside className="flex w-[68px] shrink-0 flex-col items-center gap-1 border-r border-white/[0.06] bg-black/40 py-3">
+        <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400/25 to-emerald-600/10 text-emerald-300 ring-1 ring-emerald-400/20">
+          <RoxlitIcon className="h-5 w-5" />
         </div>
-        <button
-          onClick={handleOpenEditor}
-          disabled={editorLoading}
-          className="flex items-center gap-1.5 rounded-md border border-white/10 bg-white/[0.03] px-3 py-1.5 text-xs text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 disabled:opacity-50"
-          title={`Open in ${toolName}`}
-        >
-          {editorLoading ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Code2 className="h-3.5 w-3.5" />
-          )}
-          {editorLoading ? "Opening..." : "Open Editor"}
-        </button>
-      </div>
+        {NAV.map((item) => {
+          const Icon = item.icon;
+          const isActive = view === item.id;
+          return (
+            <button
+              key={item.id}
+              onClick={() => setView(item.id)}
+              className={`group relative flex w-[56px] flex-col items-center gap-1 rounded-xl py-2 text-[10px] font-medium transition-colors ${
+                isActive ? "bg-white/[0.07] text-zinc-100" : "text-zinc-500 hover:bg-white/[0.03] hover:text-zinc-300"
+              }`}
+            >
+              {isActive && <span className="absolute -left-[6px] top-2 bottom-2 w-[3px] rounded-r bg-emerald-400" />}
+              <Icon className={`h-[18px] w-[18px] ${isActive ? "text-emerald-300" : ""}`} />
+              {item.label}
+            </button>
+          );
+        })}
 
-      {/* Update banner */}
-      {update && (
-        <div className="mt-3">
-          <UpdateBanner update={update} onDismiss={onDismissUpdate} />
-        </div>
-      )}
-
-      {/* MCP setup banner */}
-      {mcpBanner.show && (
-        <div className="mt-3">
-          <McpBanner onDismiss={mcpBanner.dismiss} />
-        </div>
-      )}
-
-      {/* Main action + status */}
-      <div className="mt-5 flex items-center gap-3">
-        {!isRunning ? (
-          <button
-            onClick={handleStartDev}
-            className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-emerald-500 py-3 text-sm font-semibold text-black transition-colors hover:bg-emerald-400"
-          >
-            <Play className="h-4 w-4" />
-            Start Development
-          </button>
-        ) : (
-          <button
-            onClick={onStopAll}
-            disabled={rojoStatus === "starting"}
-            className="flex flex-1 items-center justify-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 py-3 text-sm font-semibold text-red-400 transition-colors hover:bg-red-500/20 disabled:opacity-60"
-          >
-            {rojoStatus === "starting" ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Square className="h-4 w-4" />
-            )}
-            {rojoStatus === "starting" ? "Starting..." : "Stop"}
-          </button>
-        )}
-      </div>
-
-      {/* Status bar */}
-      <div className="mt-3 flex items-center gap-4 text-xs">
-        <div className="flex items-center gap-2">
-          <StatusDot status={rojoStatus} />
-          <RojoStatusText status={rojoStatus} port={rojoPort} />
-        </div>
-      </div>
-
-      {/* Error display */}
-      {error && (
-        <div className="mt-2 rounded-md border border-red-500/20 bg-red-500/[0.05] px-3 py-2 text-xs text-red-400">
-          {error}
-        </div>
-      )}
-
-      {/* View switch */}
-      <div className="mt-4 flex shrink-0 gap-1 text-xs">
-        {(["games", "agents", "launcher"] as const).map((key) => (
-          <button
-            key={key}
-            onClick={() => setView(key)}
-            className={`rounded-md px-3 py-1.5 font-medium transition-colors ${
-              view === key
-                ? "bg-white/[0.08] text-zinc-100"
-                : "text-zinc-500 hover:text-zinc-300"
-            }`}
-          >
-            {key === "games" ? "Mes jeux" : key === "agents" ? "Agents" : "Logs"}
-          </button>
-        ))}
-      </div>
-
-      {/* My games: pick a game, it opens in Studio */}
-      <div
-        className={`mt-2 min-h-0 flex-1 flex-col ${view === "games" ? "flex" : "hidden"}`}
-      >
-        <PlacesPanel
-          activePath={projectPath}
-          fallbackProjects={allProjects}
-          isRunning={isRunning}
-          onSwitch={onProjectSwitch}
-          onStart={onStartDevelopment}
-          onCreateGame={onCreateGame}
-          onOpened={() => setView("agents")}
-        />
-      </div>
-
-      {/* Terminal */}
-      <div
-        className={`mt-2 min-h-0 flex-1 flex-col ${view === "launcher" ? "flex" : "hidden"}`}
-      >
-        <LogTerminal logs={logs} />
-      </div>
-
-      {/* Agents chat — stays mounted so conversations survive tab switches.
-          Keyed by project so each project gets its own agents. */}
-      <div
-        className={`mt-2 min-h-0 flex-1 flex-col ${view === "agents" ? "flex" : "hidden"}`}
-      >
-        <AgentsPanel key={projectPath} projectPath={projectPath} rojoStatus={rojoStatus} />
-      </div>
-
-      {/* Bottom bar */}
-      <div className="mt-3 flex shrink-0 items-center justify-between">
-        <div className="flex items-center gap-3">
+        <div className="mt-auto flex flex-col items-center gap-3 pb-1">
           <button
             onClick={onNewProject}
-            className="flex items-center gap-1.5 text-xs text-zinc-500 transition-colors hover:text-zinc-300"
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-zinc-500 transition-colors hover:bg-white/[0.05] hover:text-zinc-200"
+            title="Nouveau projet"
           >
-            <Plus className="h-3.5 w-3.5" />
-            New Project
+            <Plus className="h-4 w-4" />
           </button>
-          <SettingsPopover
-            updateDelayDays={updateDelayDays}
-            onUpdateDelayChange={onUpdateDelayChange}
-          />
+          <SettingsPopover updateDelayDays={updateDelayDays} onUpdateDelayChange={onUpdateDelayChange} />
+          <button
+            onClick={() => openExternal("https://github.com/vaiana1201/vaiana-coding")}
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-zinc-500 transition-colors hover:bg-white/[0.05] hover:text-zinc-200"
+            title="Dépôt GitHub"
+          >
+            <ExternalLink className="h-4 w-4" />
+          </button>
+          {appVersion && <span className="text-[9px] text-zinc-600">v{appVersion}</span>}
         </div>
-        {appVersion && (
-          <span className="text-[11px] text-zinc-600">v{appVersion}</span>
+      </aside>
+
+      {/* Main */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-[radial-gradient(ellipse_at_top,rgba(16,185,129,0.06),transparent_55%)]">
+        {/* Top bar */}
+        <header className="flex shrink-0 items-center gap-3 border-b border-white/[0.06] px-4 py-2.5">
+          <div className="relative" ref={projectDropdownRef}>
+            <button
+              onClick={() => setProjectDropdownOpen(!projectDropdownOpen)}
+              className="flex items-center gap-2.5 rounded-lg px-2 py-1 transition-colors hover:bg-white/[0.04]"
+              title={projectPath}
+            >
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/[0.05] text-zinc-300">
+                <Gamepad2 className="h-4 w-4" />
+              </div>
+              <div className="text-left">
+                <div className="flex items-center gap-1 text-sm font-semibold text-zinc-100">
+                  {projectName}
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${projectDropdownOpen ? "rotate-180" : ""}`}
+                  />
+                </div>
+                <div className="max-w-[260px] truncate font-mono text-[10px] text-zinc-500">{projectPath}</div>
+              </div>
+            </button>
+
+            {projectDropdownOpen && (
+              <div className="absolute left-0 top-full z-20 mt-1 w-80 rounded-xl border border-white/10 bg-[#121519] p-1 shadow-2xl">
+                {allProjects.map((project) => {
+                  const isActive = project.path === projectPath;
+                  const projToolName = TOOL_OPTIONS.find((t) => t.id === project.aiTool)?.name ?? project.aiTool;
+                  return (
+                    <button
+                      key={project.path}
+                      onClick={() => {
+                        if (!isActive) onProjectSwitch(project);
+                        setProjectDropdownOpen(false);
+                      }}
+                      className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors ${
+                        isActive ? "bg-emerald-500/[0.07]" : "hover:bg-white/[0.04]"
+                      }`}
+                    >
+                      <div className="w-4 shrink-0">{isActive && <Check className="h-3.5 w-3.5 text-emerald-400" />}</div>
+                      <div className="min-w-0 flex-1">
+                        <div className={`text-sm font-medium ${isActive ? "text-emerald-300" : "text-zinc-200"}`}>
+                          {project.name}
+                        </div>
+                        <div className="truncate text-[11px] text-zinc-500">
+                          {project.path} · {projToolName}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+                <button
+                  onClick={() => {
+                    setProjectDropdownOpen(false);
+                    setView("games");
+                  }}
+                  className="mt-1 flex w-full items-center gap-2 rounded-lg border-t border-white/[0.06] px-3 py-2 text-xs text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
+                >
+                  <Gamepad2 className="h-3.5 w-3.5" />
+                  Gérer mes jeux
+                </button>
+              </div>
+            )}
+          </div>
+
+          <RojoPill status={rojoStatus} port={rojoPort} />
+
+          <div className="ml-auto flex items-center gap-2">
+            <button
+              onClick={handleOpenEditor}
+              disabled={editorLoading}
+              className="flex items-center gap-1.5 rounded-lg border border-white/[0.07] bg-white/[0.02] px-3 py-1.5 text-xs text-zinc-300 transition-colors hover:bg-white/[0.06] disabled:opacity-50"
+              title={`Ouvrir dans ${toolName}`}
+            >
+              {editorLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Code2 className="h-3.5 w-3.5" />}
+              Éditeur
+            </button>
+            {!isRunning ? (
+              <button
+                onClick={onStartDevelopment}
+                className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-black shadow-[0_4px_20px_-6px_rgba(16,185,129,0.6)] transition-colors hover:bg-emerald-400"
+              >
+                <Play className="h-3.5 w-3.5" />
+                Start
+              </button>
+            ) : (
+              <button
+                onClick={onStopAll}
+                disabled={rojoStatus === "starting"}
+                className="flex items-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-1.5 text-xs font-semibold text-red-300 transition-colors hover:bg-red-500/20 disabled:opacity-60"
+              >
+                {rojoStatus === "starting" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Square className="h-3.5 w-3.5" />
+                )}
+                {rojoStatus === "starting" ? "Démarrage…" : "Stop"}
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Banners */}
+        {(update || mcpBanner.show || error) && (
+          <div className="flex shrink-0 flex-col gap-2 px-4 pt-3">
+            {update && <UpdateBanner update={update} onDismiss={onDismissUpdate} />}
+            {mcpBanner.show && <McpBanner onDismiss={mcpBanner.dismiss} />}
+            {error && (
+              <div className="rounded-lg border border-red-500/20 bg-red-500/[0.05] px-3 py-2 text-xs text-red-400">
+                {error}
+              </div>
+            )}
+          </div>
         )}
-        <button
-          onClick={() => openExternal("https://github.com/Roxlit/installer/discussions")}
-          className="flex items-center gap-1.5 text-xs text-zinc-500 transition-colors hover:text-zinc-300"
-        >
-          Feedback
-          <ExternalLink className="h-3 w-3" />
-        </button>
+
+        {/* Views — all stay mounted so agent conversations survive view changes. */}
+        <div className="flex min-h-0 flex-1 flex-col p-4">
+          <div className={`min-h-0 flex-1 flex-col ${view === "agents" ? "flex" : "hidden"}`}>
+            <AgentsPanel key={projectPath} projectPath={projectPath} rojoStatus={rojoStatus} />
+          </div>
+
+          <div className={`min-h-0 flex-1 flex-col ${view === "games" ? "flex" : "hidden"}`}>
+            <h2 className="mb-3 text-sm font-semibold text-zinc-200">Mes jeux</h2>
+            <PlacesPanel
+              activePath={projectPath}
+              fallbackProjects={allProjects}
+              isRunning={isRunning}
+              onSwitch={onProjectSwitch}
+              onStart={onStartDevelopment}
+              onCreateGame={onCreateGame}
+              onOpened={() => setView("agents")}
+            />
+          </div>
+
+          <div className={`min-h-0 flex-1 flex-col ${view === "logs" ? "flex" : "hidden"}`}>
+            <LogTerminal logs={logs} />
+          </div>
+        </div>
       </div>
     </motion.div>
   );

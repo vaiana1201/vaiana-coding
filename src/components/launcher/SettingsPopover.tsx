@@ -36,16 +36,16 @@ export function SettingsPopover({
     <div className="relative" ref={ref}>
       <button
         onClick={() => setOpen(!open)}
-        className="flex items-center gap-1.5 text-xs text-zinc-500 transition-colors hover:text-zinc-300"
-        title="Settings"
+        className="flex h-9 w-9 items-center justify-center rounded-xl text-zinc-500 transition-colors hover:bg-white/[0.05] hover:text-zinc-200"
+        title="Réglages"
       >
-        <Settings className="h-3.5 w-3.5" />
+        <Settings className="h-4 w-4" />
       </button>
 
       {open && (
-        <div className="absolute bottom-full left-0 mb-2 w-48 rounded-lg border border-white/10 bg-zinc-900 p-3 shadow-xl">
+        <div className="absolute bottom-0 left-full z-30 ml-3 w-52 rounded-xl border border-white/10 bg-[#121519] p-3 shadow-2xl">
           <label className="block text-xs font-medium text-zinc-400">
-            Update delay
+            Délai des mises à jour
           </label>
           <select
             value={updateDelayDays}
