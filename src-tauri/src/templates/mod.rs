@@ -1,4 +1,5 @@
 pub mod context_packs;
+pub mod skills;
 
 /// Returns the default.project.json content for Rojo.
 pub fn project_json(project_name: &str) -> String {
@@ -110,6 +111,16 @@ return Shared
 "#
 }
 
+/// F2 admin console, server side (commands, admin check, global messages).
+pub fn admin_console_server() -> &'static str {
+    include_str!("project/AdminConsole.server.luau")
+}
+
+/// F2 admin console, client side (console window, global message banner).
+pub fn admin_console_client() -> &'static str {
+    include_str!("project/AdminConsole.client.luau")
+}
+
 /// Returns the Debug module for studio-only logging.
 /// `Debug.print()` / `Debug.warn()` only output in Studio, silent in production.
 pub fn debug_module() -> &'static str {
@@ -162,7 +173,7 @@ pub fn roxlit_mcp_json(project_name: &str) -> String {
 /// Context version — bump this whenever ai_context() content changes significantly.
 /// ensure_ai_context() compares this against the marker in the existing file to decide
 /// whether to regenerate. Format: same as Cargo.toml version.
-pub const CONTEXT_VERSION: &str = "0.12.0";
+pub const CONTEXT_VERSION: &str = "0.13.0";
 
 /// Marker prefix used to embed the version in the generated context file.
 /// Must be a comment that AI tools will ignore but we can parse.
@@ -683,6 +694,27 @@ src/Workspace/
 - **Never call DataStore without `pcall()`** → DataStore calls can fail
 - **Testing**: Scripts don't run in edit mode. Press Play (F5) for server + client, Run (F8) for server-only.
 - **MANDATORY — Studio UI**: Before telling the user where to find ANYTHING in Studio (Output, panels, menus, buttons), you MUST first read `.roxlit/context/studio-ui.md`. Do NOT rely on your own knowledge of Studio — it is outdated and wrong (e.g., there is NO "View" tab in the new Studio UI). Read the file first, then answer.
+
+## Vaiana workflow (read this first)
+
+### Skills
+Detailed, up-to-date guides live in `.claude/skills/vaiana-*/SKILL.md`. Claude Code loads them automatically; other AI tools must open the matching file before working on that topic:
+`vaiana-visual-check` (playtest, screenshots, video, player simulation), `vaiana-ui`, `vaiana-map-building`, `vaiana-blender-models`, `vaiana-assets-textures`, `vaiana-animation-vfx-sound`, `vaiana-monetization`, `vaiana-game-loops`, `vaiana-combat`, `vaiana-performance`, `vaiana-luau-style`, `vaiana-admin-console`, `vaiana-datastore`, `vaiana-remote-events`, `vaiana-player-lifecycle`, `vaiana-workspace-physics`, `vaiana-replication`, `vaiana-services-reference`, `vaiana-studio-ui`, `vaiana-roxlit-mcp`.
+
+Roblox also ships official skills through the `Roblox_Studio` MCP: call `list_roblox_skills` at the start of a non-trivial task and load the ones that fit with `get_roblox_skill` (analytics, Open Cloud, Blender import, profiling, device simulator, unit tests…).
+
+### *** MANDATORY: See your result ***
+Code that compiles is not finished. After any change a player can see or feel, follow `vaiana-visual-check`:
+1. `list_roblox_studios` → pick this project's Studio.
+2. Edit mode: `screen_capture` from 2-3 camera angles for maps, models, lighting and UI layout.
+3. Play mode (take the playtest lock first: `mkdir .vaiana/playtest-lock`, release with `rmdir .vaiana/playtest-lock`): `start_stop_play`, drive the player with `character_navigation` / `user_keyboard_input` / `user_mouse_input`, `screen_capture` key moments, `video_capture` only for motion, `get_console_output` for errors, then stop the playtest.
+4. Fix what looks wrong and repeat. Describe to the user what you saw.
+
+### Quality bar
+Aim for the polish of a front-page Roblox game: consistent art style, clean UI that works on phones, feedback (sound + animation + particles) on every action, no floating parts, no console errors.
+
+### Admin console
+Every project has an F2 admin console (`vaiana-admin-console` skill). Add a test command for each new system you build.
 
 ## IMPORTANT: Use Existing Community Systems for Complex Features
 

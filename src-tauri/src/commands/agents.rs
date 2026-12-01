@@ -58,18 +58,24 @@ Only change what your own task needs. Always re-read a file right before editing
 never rewrite a whole file, because another agent may have just changed it. \
 If a file changed in a way you did not expect, keep the other agent's changes and apply yours on top. \
 Do not run git commands that change history or discard files (no reset, checkout, stash, clean). \
-Roblox Studio is shared: do not start or stop a playtest unless the user explicitly asks you to, \
-and prefix any temporary instance you create in Studio with your task name so it cannot collide.";
+Roblox Studio is shared and runs one playtest at a time. Before starting a playtest, run exactly `mkdir .vaiana/playtest-lock`: \
+if it succeeds the playtest is yours; if the folder already exists another agent is testing, so do not start, stop or touch the playtest, \
+work on something else (edit-mode screen_capture does not need the lock) and try again later. \
+When your test is over, or if anything fails, stop the playtest and run exactly `rmdir .vaiana/playtest-lock`. Keep playtests under 2 minutes. \
+You must check your work visually as described in the vaiana-visual-check skill: screenshots for anything visible, \
+a short playtest with simulated player input for anything that runs, video_capture only for motion, and read the console. \
+Prefix any temporary instance you create in Studio with your task name so it cannot collide.";
 
 /// Extra rules given to agents when Blender is installed on this computer.
 const BLENDER_RULES: &str = " Blender is installed and available as the `blender` command. \
-When the user asks for a 3D model made in Blender: write a Python script in `blender/scripts/<name>.py` that starts from an empty scene, \
-builds the model with bpy (low-poly, real-world scale in meters, applied transforms, one material per color), \
+For any 3D model made in Blender, follow the vaiana-blender-models skill: write a Python script in `blender/scripts/<name>.py` that starts from an empty scene, \
+builds the model with bpy (stylized low-poly, 1 Blender unit = 1 stud, bevelled edges, a small color palette, moving parts as separate objects with their origin on the pivot), \
 exports it to `blender/exports/<name>.fbx` and renders a preview to `blender/exports/<name>.png`. \
-Run it with `blender --background --python blender/scripts/<name>.py`, read the output, fix errors and re-run until both files exist. \
-Look at the preview image to check the result. Only use bpy and the Python standard library in these scripts, never network or system calls. \
-Roblox Studio cannot load a local FBX by script: when the export is ready, tell the user to open Studio, \
-use File > Import 3D and pick the FBX, and give them the full path of the file.";
+Run it with `blender --background --python blender/scripts/<name>.py`, read the output, open the preview image and improve the script until it looks good. \
+Only use bpy and the Python standard library in these scripts, never network or system calls. \
+To bring the FBX into Studio, load the official rbx-import-asset skill (get_roblox_skill) and upload it with open_cloud_invoke then insert_asset. \
+If the upload is refused, tell the user to allow it in Studio > Assistant settings > MCP Permissions (asset scopes and the blender/exports folder), \
+or as a fallback to use File > Import 3D with the full path of the FBX.";
 
 /// Locate the Blender executable: PATH first, then the standard install folders.
 pub fn find_blender() -> Option<std::path::PathBuf> {
@@ -138,6 +144,27 @@ pub async fn detect_blender() -> Result<Option<String>> {
         .await
         .map_err(|e| InstallerError::Custom(e.to_string()))?;
     Ok(found.map(|p| p.to_string_lossy().to_string()))
+}
+
+/// A playtest lock older than this is considered abandoned (agent crashed or was stopped).
+const PLAYTEST_LOCK_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Makes sure `.vaiana/` exists (so `mkdir .vaiana/playtest-lock` is atomic) and
+/// removes a playtest lock left behind by an agent that is no longer running.
+fn prepare_playtest_lock(project_path: &str, no_agent_running: bool) {
+    let vaiana_dir = std::path::Path::new(project_path).join(".vaiana");
+    let _ = std::fs::create_dir_all(&vaiana_dir);
+    let lock = vaiana_dir.join("playtest-lock");
+    let Ok(meta) = std::fs::metadata(&lock) else { return };
+    let too_old = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .map(|age| age > PLAYTEST_LOCK_MAX_AGE)
+        .unwrap_or(false);
+    if no_agent_running || too_old {
+        let _ = std::fs::remove_dir_all(&lock);
+    }
 }
 
 fn claude_command() -> tokio::process::Command {
@@ -250,8 +277,10 @@ pub async fn agent_send(
 
     let blender = tokio::task::spawn_blocking(find_blender).await.ok().flatten();
     let mut allowed = String::from(
-        "mcp__roxlit,mcp__Roblox_Studio,Bash(git status:*),Bash(git diff:*),Bash(git log:*)",
+        "mcp__roxlit,mcp__Roblox_Studio,Skill,Bash(git status:*),Bash(git diff:*),Bash(git log:*),\
+Bash(mkdir .vaiana/playtest-lock),Bash(rmdir .vaiana/playtest-lock)",
     );
+    prepare_playtest_lock(&project_path, children.lock().await.is_empty());
     let mut rules = String::from(PARALLEL_RULES);
     if blender.is_some() {
         allowed.push_str(",Bash(blender --background --python blender/scripts/:*)");
@@ -466,6 +495,24 @@ mod tests {
         assert!(matches!(&parse_line(done)[..], [AgentEvent::Done { is_error: false, .. }]));
 
         assert!(parse_line("not json").is_empty());
+    }
+
+    #[test]
+    fn clears_abandoned_playtest_lock() {
+        let dir = std::env::temp_dir().join(format!("vaiana-lock-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.to_string_lossy().to_string();
+        prepare_playtest_lock(&path, false);
+        let lock = dir.join(".vaiana").join("playtest-lock");
+        std::fs::create_dir(&lock).unwrap();
+        // Another agent is running and the lock is fresh: keep it.
+        prepare_playtest_lock(&path, false);
+        assert!(lock.exists());
+        // Nobody is running: the lock is abandoned.
+        prepare_playtest_lock(&path, true);
+        assert!(!lock.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
