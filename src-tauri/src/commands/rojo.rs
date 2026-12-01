@@ -180,6 +180,12 @@ pub async fn start_rojo(
     // Ensure Debug.luau exists (added in v0.7.0, older projects don't have it)
     ensure_debug_module(project_dir);
 
+    // Ensure the Vaiana skills are present and current (.claude/skills/vaiana-*)
+    crate::templates::skills::ensure_skills(project_dir);
+
+    // Ensure the F2 admin console exists (added with the skills)
+    ensure_admin_console(project_dir);
+
     // Ensure project directories exist (user may have deleted src/)
     for subdir in &[
         "src/ServerScriptService",
@@ -786,6 +792,41 @@ fn ensure_mcp_config(project_dir: &std::path::Path, ai_tool: &str) {
 
     // Create MCP config
     let _ = crate::commands::context::configure_mcp(project_dir, ai_tool);
+}
+
+/// Install the F2 admin console once per project. Files are only written when
+/// missing, and a marker in `.vaiana/` records the install, so a console the
+/// user customized or deleted on purpose is never written back.
+fn ensure_admin_console(project_dir: &std::path::Path) {
+    let server = project_dir
+        .join("src")
+        .join("ServerScriptService")
+        .join("AdminConsole.server.luau");
+    let client = project_dir
+        .join("src")
+        .join("StarterPlayer")
+        .join("StarterPlayerScripts")
+        .join("AdminConsole.client.luau");
+    let marker = project_dir.join(".vaiana").join("admin-console-installed");
+    if marker.exists() {
+        return;
+    }
+    if !server.exists() {
+        if let Some(parent) = server.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&server, crate::templates::admin_console_server());
+    }
+    if !client.exists() {
+        if let Some(parent) = client.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&client, crate::templates::admin_console_client());
+    }
+    if let Some(parent) = marker.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&marker, "1");
 }
 
 /// Ensure the Debug.luau module exists in the project.

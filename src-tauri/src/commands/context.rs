@@ -15,10 +15,14 @@ pub fn generate_context(project_path: &str, ai_tool: &str, project_name: &str) -
 
     let context_content = templates::ai_context(project_name, mcp_available);
 
+    // Claude Code, Codex (AGENTS.md) and Gemini CLI (GEMINI.md) all get the same
+    // instructions, so any of them can work on the project.
+    fs::write(root.join("CLAUDE.md"), &context_content)?;
+    fs::write(root.join("AGENTS.md"), &context_content)?;
+    fs::write(root.join("GEMINI.md"), &context_content)?;
+
     match ai_tool {
-        "claude" => {
-            fs::write(root.join("CLAUDE.md"), &context_content)?;
-        }
+        "claude" => {}
         "cursor" => {
             fs::write(root.join(".cursorrules"), &context_content)?;
         }
@@ -41,6 +45,9 @@ pub fn generate_context(project_path: &str, ai_tool: &str, project_name: &str) -
 
     // Write context packs to .roxlit/context/
     write_context_packs(root)?;
+
+    // Same knowledge as Claude Code skills, loaded automatically when relevant.
+    templates::skills::write_skills(root)?;
 
     // Configure MCP if the binary is available
     if mcp_available {

@@ -55,6 +55,16 @@ pub fn create_project(project_path: &str, project_name: &str) -> Result<()> {
         templates::debug_module(),
     )?;
 
+    // F2 admin console (reset data, global messages, test commands)
+    fs::write(
+        root.join("src").join("ServerScriptService").join("AdminConsole.server.luau"),
+        templates::admin_console_server(),
+    )?;
+    fs::write(
+        root.join("src").join("StarterPlayer").join("StarterPlayerScripts").join("AdminConsole.client.luau"),
+        templates::admin_console_client(),
+    )?;
+
     // Roxlit MCP config — exclude services Rojo handles, sync only instances
     fs::write(
         root.join("roxlit-mcp.json"),
