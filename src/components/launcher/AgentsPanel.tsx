@@ -5,12 +5,14 @@ import {
   Box,
   Brush,
   Clapperboard,
-  GitCommitHorizontal,
   LayoutGrid,
   Loader2,
   Map as MapIcon,
   Maximize2,
+  Mic,
+  MicOff,
   Minimize2,
+  Pause,
   Play,
   Plus,
   Send,
@@ -20,14 +22,9 @@ import {
   X,
 } from "lucide-react";
 import { MAX_AGENTS, useAgents } from "@/hooks/useAgents";
-import type { Agent } from "@/hooks/useAgents";
+import type { Agent, Engine } from "@/hooks/useAgents";
+import { Markdown } from "./Markdown";
 import type { RojoStatus } from "@/lib/types";
-
-interface GitInfo {
-  isRepo: boolean;
-  changedFiles: number;
-  lastCommit: string | null;
-}
 
 const PLAYTEST_PROMPT = `Fais un playtest automatique du jeu dans Roblox Studio avec les outils MCP (suis le skill vaiana-visual-check) :
 1. Lance le playtest.
@@ -74,6 +71,21 @@ const PRESETS: { label: string; icon: typeof MapIcon; text: string; blender?: bo
 
 type Columns = "auto" | 1 | 2 | 3;
 
+interface Engines {
+  claude: boolean;
+  codex: boolean;
+  gemini: boolean;
+}
+
+const ENGINE_OPTIONS: { value: string; label: string; engine: Engine; model: string }[] = [
+  { value: "claude:", label: "Claude (défaut)", engine: "claude", model: "" },
+  { value: "claude:opus", label: "Claude Opus", engine: "claude", model: "opus" },
+  { value: "claude:sonnet", label: "Claude Sonnet", engine: "claude", model: "sonnet" },
+  { value: "claude:haiku", label: "Claude Haiku", engine: "claude", model: "haiku" },
+  { value: "codex:", label: "Codex", engine: "codex", model: "" },
+  { value: "gemini:", label: "Gemini", engine: "gemini", model: "" },
+];
+
 function gridColumns(count: number, columns: Columns): number {
   if (columns !== "auto") return Math.min(columns, Math.max(count, 1));
   if (count <= 1) return 1;
@@ -87,14 +99,22 @@ interface AgentsPanelProps {
 }
 
 export function AgentsPanel({ projectPath, rojoStatus }: AgentsPanelProps) {
-  const { agents, activeId, setActiveId, addAgent, removeAgent, send, stop } =
-    useAgents(projectPath);
+  const {
+    agents,
+    activeId,
+    setActiveId,
+    addAgent,
+    removeAgent,
+    configure,
+    send,
+    stop,
+    pauseAll,
+    resumeAll,
+  } = useAgents(projectPath);
+  const [engines, setEngines] = useState<Engines>({ claude: true, codex: false, gemini: false });
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [columns, setColumns] = useState<Columns>("auto");
   const [maximized, setMaximized] = useState<string | null>(null);
-  const [git, setGit] = useState<GitInfo | null>(null);
-  const [gitBusy, setGitBusy] = useState(false);
-  const [gitNote, setGitNote] = useState<string | null>(null);
   // undefined = still checking, null = not installed, string = path of blender.exe
   const [blender, setBlender] = useState<string | null | undefined>(undefined);
   const inputs = useRef<Record<string, HTMLTextAreaElement | null>>({});
@@ -102,22 +122,16 @@ export function AgentsPanel({ projectPath, rojoStatus }: AgentsPanelProps) {
   const active = agents.find((a) => a.id === activeId) ?? agents[0];
   const busyCount = agents.filter((a) => a.busy).length;
   const playtester = agents.find((a) => a.playtesting) ?? null;
+  const pausedCount = agents.filter((a) => a.paused && !a.busy).length;
   const shown = maximized ? agents.filter((a) => a.id === maximized) : agents;
   const cols = gridColumns(shown.length, columns);
   const rows = Math.ceil(shown.length / cols);
 
-  async function refreshGit() {
-    try {
-      setGit(await invoke<GitInfo>("git_info", { projectPath }));
-    } catch {
-      setGit(null);
-    }
-  }
-
   useEffect(() => {
-    refreshGit();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectPath, busyCount]);
+    invoke<Engines>("detect_engines")
+      .then(setEngines)
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     invoke<string | null>("detect_blender")
@@ -144,25 +158,6 @@ export function AgentsPanel({ projectPath, rojoStatus }: AgentsPanelProps) {
   function applyPreset(text: string) {
     setDraft(active.id, text);
     requestAnimationFrame(() => inputs.current[active.id]?.focus());
-  }
-
-  async function handleCheckpoint() {
-    if (gitBusy) return;
-    setGitBusy(true);
-    setGitNote(null);
-    try {
-      const stamp = new Date().toLocaleString();
-      const result = await invoke<string>("git_checkpoint", {
-        projectPath,
-        message: `Checkpoint ${stamp}`,
-      });
-      setGitNote(result === "Saved" ? "Sauvegardé" : "Rien à sauvegarder");
-    } catch (err) {
-      setGitNote(String(err));
-    } finally {
-      setGitBusy(false);
-      refreshGit();
-    }
   }
 
   return (
@@ -198,6 +193,27 @@ export function AgentsPanel({ projectPath, rojoStatus }: AgentsPanelProps) {
             </button>
           ))}
         </div>
+
+        {busyCount > 0 && (
+          <button
+            onClick={pauseAll}
+            className="flex items-center gap-1.5 rounded-lg border border-amber-400/25 bg-amber-400/[0.07] px-2.5 py-1.5 text-xs text-amber-200 transition-colors hover:bg-amber-400/15"
+            title="Arrête tous les agents qui travaillent ; « Reprendre » les relance là où ils en étaient"
+          >
+            <Pause className="h-3.5 w-3.5" />
+            Pause ({busyCount})
+          </button>
+        )}
+        {pausedCount > 0 && (
+          <button
+            onClick={resumeAll}
+            className="flex items-center gap-1.5 rounded-lg border border-emerald-400/25 bg-emerald-400/[0.08] px-2.5 py-1.5 text-xs text-emerald-200 transition-colors hover:bg-emerald-400/15"
+            title="Relance les agents mis en pause"
+          >
+            <Play className="h-3.5 w-3.5" />
+            Reprendre ({pausedCount})
+          </button>
+        )}
 
         <div className="mx-1 h-5 w-px bg-white/[0.07]" />
 
@@ -240,31 +256,6 @@ export function AgentsPanel({ projectPath, rojoStatus }: AgentsPanelProps) {
           );
         })}
 
-        <button
-          onClick={handleCheckpoint}
-          disabled={gitBusy}
-          className="ml-auto flex items-center gap-1.5 rounded-lg border border-white/[0.07] bg-white/[0.02] px-2.5 py-1.5 text-xs text-zinc-300 transition-colors hover:bg-white/[0.06] disabled:opacity-40"
-          title={`Enregistre l'état actuel du projet dans Git — ${
-            gitNote ??
-            (git === null
-              ? "Git introuvable"
-              : !git.isRepo
-                ? "pas encore de sauvegarde"
-                : `${git.changedFiles} fichier(s) modifié(s)${git.lastCommit ? ` · dernier : ${git.lastCommit}` : ""}`)
-          }`}
-        >
-          {gitBusy ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <GitCommitHorizontal className="h-3.5 w-3.5" />
-          )}
-          {gitNote ?? "Sauvegarder"}
-          {!gitNote && git?.isRepo && git.changedFiles > 0 && (
-            <span className="rounded-full bg-emerald-500/20 px-1.5 text-[10px] font-semibold text-emerald-300">
-              {git.changedFiles}
-            </span>
-          )}
-        </button>
       </div>
 
       {rojoStatus !== "running" && (
@@ -295,6 +286,8 @@ export function AgentsPanel({ projectPath, rojoStatus }: AgentsPanelProps) {
             onStop={() => stop(agent.id)}
             onClose={() => removeAgent(agent.id)}
             onToggleMaximize={() => setMaximized(maximized === agent.id ? null : agent.id)}
+            engines={engines}
+            onConfigure={(engine, model) => configure(agent.id, engine, model)}
             inputRef={(el) => {
               inputs.current[agent.id] = el;
             }}
@@ -317,7 +310,72 @@ interface AgentPaneProps {
   onStop: () => void;
   onClose: () => void;
   onToggleMaximize: () => void;
+  engines: Engines;
+  onConfigure: (engine: Engine, model: string) => void;
   inputRef: (el: HTMLTextAreaElement | null) => void;
+}
+
+type SpeechRecognitionLike = {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+  onerror: ((e: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+};
+
+/** Voice dictation with the browser engine; falls back to Windows dictation (Win+H). */
+function useDictation(onText: (text: string) => void) {
+  const [listening, setListening] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const recRef = useRef<SpeechRecognitionLike | null>(null);
+  const onTextRef = useRef(onText);
+  onTextRef.current = onText;
+
+  function fallback() {
+    setListening(false);
+    setNote("Dictée intégrée indisponible : clique dans le champ et appuie sur Windows + H pour dicter.");
+    setTimeout(() => setNote(null), 7000);
+  }
+
+  function toggle() {
+    if (listening) {
+      recRef.current?.stop();
+      return;
+    }
+    const w = window as unknown as Record<string, unknown>;
+    const Ctor = (w.SpeechRecognition ?? w.webkitSpeechRecognition) as (new () => SpeechRecognitionLike) | undefined;
+    if (!Ctor) {
+      fallback();
+      return;
+    }
+    try {
+      const rec = new Ctor();
+      rec.lang = "fr-FR";
+      rec.continuous = true;
+      rec.interimResults = false;
+      rec.onresult = (e) => {
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          const r = e.results[i];
+          if (r.isFinal) onTextRef.current(r[0].transcript.trim());
+        }
+      };
+      rec.onerror = (e) => {
+        if (e.error !== "no-speech" && e.error !== "aborted") fallback();
+      };
+      rec.onend = () => setListening(false);
+      recRef.current = rec;
+      rec.start();
+      setListening(true);
+      setNote(null);
+    } catch {
+      fallback();
+    }
+  }
+
+  return { listening, note, toggle };
 }
 
 function AgentPane({
@@ -332,9 +390,16 @@ function AgentPane({
   onStop,
   onClose,
   onToggleMaximize,
+  engines,
+  onConfigure,
   inputRef,
 }: AgentPaneProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const dictation = useDictation((text) => {
+    if (text) onDraft(draft ? `${draft} ${text}` : text);
+  });
+  const engineValue = `${agent.engine}:${agent.model}`;
+  const knownValue = ENGINE_OPTIONS.some((o) => o.value === engineValue) ? engineValue : `${agent.engine}:`;
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -369,11 +434,31 @@ function AgentPane({
               ? "bg-sky-500/15 text-sky-300"
               : agent.busy
                 ? "bg-emerald-500/15 text-emerald-300"
-                : "bg-white/[0.05] text-zinc-500"
+                : agent.paused
+                  ? "bg-amber-500/15 text-amber-300"
+                  : "bg-white/[0.05] text-zinc-500"
           }`}
         >
-          {agent.playtesting ? "Playtest" : agent.busy ? "Travaille" : "Prêt"}
+          {agent.playtesting ? "Playtest" : agent.busy ? "Travaille" : agent.paused ? "En pause" : "Prêt"}
         </span>
+        <select
+          value={knownValue}
+          disabled={agent.busy}
+          onChange={(e) => {
+            const option = ENGINE_OPTIONS.find((o) => o.value === e.target.value);
+            if (option) onConfigure(option.engine, option.model);
+          }}
+          onMouseDown={(e) => e.stopPropagation()}
+          className="max-w-[130px] cursor-pointer rounded-md border border-white/[0.07] bg-[#0c0f12] px-1.5 py-0.5 text-[11px] text-zinc-300 outline-none hover:border-white/15 disabled:cursor-default disabled:opacity-60"
+          title="IA utilisée par cet agent (changer d'IA démarre une nouvelle conversation)"
+        >
+          {ENGINE_OPTIONS.map((o) => (
+            <option key={o.value} value={o.value} disabled={!engines[o.engine]}>
+              {o.label}
+              {!engines[o.engine] ? " (non installé)" : ""}
+            </option>
+          ))}
+        </select>
         <div className="ml-auto flex items-center gap-0.5">
           {agent.busy && (
             <button
@@ -447,9 +532,9 @@ function AgentPane({
           return (
             <div
               key={index}
-              className="max-w-[94%] whitespace-pre-wrap rounded-xl rounded-bl-sm bg-white/[0.04] px-3 py-2 text-[13px] leading-relaxed text-zinc-200"
+              className="max-w-[94%] rounded-xl rounded-bl-sm bg-white/[0.04] px-3 py-2 text-[13px] leading-relaxed text-zinc-200"
             >
-              {message.text}
+              <Markdown text={message.text} />
             </div>
           );
         })}
@@ -463,6 +548,7 @@ function AgentPane({
 
       {/* Input */}
       <div className="shrink-0 border-t border-white/[0.06] p-2">
+        {dictation.note && <p className="mb-1.5 px-1 text-[11px] text-amber-300/90">{dictation.note}</p>}
         <div className="flex items-end gap-2 rounded-lg border border-white/[0.07] bg-black/30 p-1.5 focus-within:border-emerald-500/40">
           <textarea
             ref={inputRef}
@@ -478,6 +564,17 @@ function AgentPane({
             placeholder={`Message pour ${agent.name}…`}
             className="min-h-0 flex-1 resize-none bg-transparent px-1.5 py-1 text-[13px] text-zinc-100 outline-none placeholder:text-zinc-600"
           />
+          <button
+            onClick={dictation.toggle}
+            className={`flex h-8 w-8 items-center justify-center rounded-md transition-colors ${
+              dictation.listening
+                ? "animate-pulse bg-red-500/20 text-red-300"
+                : "text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200"
+            }`}
+            title={dictation.listening ? "Arrêter la dictée" : "Dicter le message"}
+          >
+            {dictation.listening ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+          </button>
           {agent.busy ? (
             <button
               onClick={onStop}

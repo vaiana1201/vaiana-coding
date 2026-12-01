@@ -7,7 +7,9 @@ import {
   Code2,
   ExternalLink,
   Gamepad2,
+  History,
   Loader2,
+  NotebookPen,
   Play,
   Plus,
   Square,
@@ -22,6 +24,8 @@ import { McpBanner, useMcpBanner } from "./McpBanner";
 import { SettingsPopover } from "./SettingsPopover";
 import { AgentsPanel } from "./AgentsPanel";
 import { PlacesPanel } from "./PlacesPanel";
+import { NotesPanel } from "./NotesPanel";
+import { VersionsPanel } from "./VersionsPanel";
 import { RoxlitIcon } from "../ToolIcons";
 import { TOOL_OPTIONS } from "@/lib/types";
 import type { ProjectEntry, RojoStatus, UpdateInfo } from "@/lib/types";
@@ -59,11 +63,13 @@ interface LauncherProps {
   onCreateGame: (name: string) => Promise<void>;
 }
 
-type View = "agents" | "games" | "logs";
+type View = "agents" | "games" | "notes" | "versions" | "logs";
 
 const NAV: { id: View; label: string; icon: typeof Bot }[] = [
   { id: "agents", label: "Agents", icon: Bot },
   { id: "games", label: "Mes jeux", icon: Gamepad2 },
+  { id: "notes", label: "Notes", icon: NotebookPen },
+  { id: "versions", label: "Versions", icon: History },
   { id: "logs", label: "Logs", icon: TerminalSquare },
 ];
 
@@ -111,6 +117,11 @@ export function Launcher({
   const [projectDropdownOpen, setProjectDropdownOpen] = useState(false);
   const [appVersion, setAppVersion] = useState<string | null>(null);
   const [view, setView] = useState<View>("agents");
+  // Every game opened in this session keeps its agents alive (and working) in the background.
+  const [openedGames, setOpenedGames] = useState<string[]>([projectPath]);
+  useEffect(() => {
+    setOpenedGames((list) => (list.includes(projectPath) ? list : [...list, projectPath]));
+  }, [projectPath]);
   const mcpBanner = useMcpBanner();
   const projectDropdownRef = useRef<HTMLDivElement>(null);
 
@@ -312,8 +323,21 @@ export function Launcher({
 
         {/* Views — all stay mounted so agent conversations survive view changes. */}
         <div className="flex min-h-0 flex-1 flex-col p-4">
-          <div className={`min-h-0 flex-1 flex-col ${view === "agents" ? "flex" : "hidden"}`}>
-            <AgentsPanel key={projectPath} projectPath={projectPath} rojoStatus={rojoStatus} />
+          {openedGames.map((path) => (
+            <div
+              key={path}
+              className={`min-h-0 flex-1 flex-col ${view === "agents" && path === projectPath ? "flex" : "hidden"}`}
+            >
+              <AgentsPanel projectPath={path} rojoStatus={path === projectPath ? rojoStatus : "stopped"} />
+            </div>
+          ))}
+
+          <div className={`min-h-0 flex-1 flex-col ${view === "notes" ? "flex" : "hidden"}`}>
+            <NotesPanel key={projectPath} projectPath={projectPath} visible={view === "notes"} />
+          </div>
+
+          <div className={`min-h-0 flex-1 flex-col ${view === "versions" ? "flex" : "hidden"}`}>
+            <VersionsPanel key={projectPath} projectPath={projectPath} visible={view === "versions"} />
           </div>
 
           <div className={`min-h-0 flex-1 flex-col ${view === "games" ? "flex" : "hidden"}`}>

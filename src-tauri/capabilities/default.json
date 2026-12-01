@@ -25,6 +25,7 @@
       "identifier": "opener:allow-open-path",
       "allow": [{ "path": "**" }]
     },
-    "fs:default"
+    "fs:default",
+    "notification:default"
   ]
 }

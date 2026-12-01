@@ -39,6 +39,14 @@ pub struct AgentsState {
 }
 
 impl AgentsState {
+    /// True while at least one agent process is running.
+    pub fn any_running(&self) -> bool {
+        match self.children.try_lock() {
+            Ok(guard) => !guard.is_empty(),
+            Err(_) => true,
+        }
+    }
+
     /// Kill every agent (called when the window closes).
     pub fn kill_all_sync(&self) {
         if let Ok(mut guard) = self.children.try_lock() {
@@ -64,7 +72,9 @@ work on something else (edit-mode screen_capture does not need the lock) and try
 When your test is over, or if anything fails, stop the playtest and run exactly `rmdir .vaiana/playtest-lock`. Keep playtests under 2 minutes. \
 You must check your work visually as described in the vaiana-visual-check skill: screenshots for anything visible, \
 a short playtest with simulated player input for anything that runs, video_capture only for motion, and read the console. \
-Prefix any temporary instance you create in Studio with your task name so it cannot collide.";
+Prefix any temporary instance you create in Studio with your task name so it cannot collide. \
+Project notes shared with the user live in the `notes/` folder (Markdown): read the ones that concern your task, \
+and when you make an important decision or finish a feature, add one short dated line to `notes/journal.md`.";
 
 /// Extra rules given to agents when Blender is installed on this computer.
 const BLENDER_RULES: &str = " Blender is installed and available as the `blender` command. \
@@ -184,6 +194,66 @@ fn claude_command() -> tokio::process::Command {
     }
 }
 
+/// Start a CLI that may be a .cmd shim on Windows (npm installs), without a console window.
+fn cli_command(program: &str) -> tokio::process::Command {
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = tokio::process::Command::new("cmd.exe");
+        cmd.args(["/C", program]);
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        cmd
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        tokio::process::Command::new(program)
+    }
+}
+
+/// True when `program` is found in PATH (or the standard tool folders).
+fn command_exists(program: &str) -> bool {
+    let lookup = if cfg!(target_os = "windows") { "where" } else { "which" };
+    let mut cmd = std::process::Command::new(lookup);
+    cmd.arg(program);
+    if let Some(path) = crate::commands::setup::augmented_path() {
+        cmd.env("PATH", path);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Engines {
+    claude: bool,
+    codex: bool,
+    gemini: bool,
+}
+
+/// Which agent engines are installed on this computer.
+#[tauri::command]
+pub async fn detect_engines() -> Result<Engines> {
+    tokio::task::spawn_blocking(|| Engines {
+        claude: command_exists("claude"),
+        codex: command_exists("codex"),
+        gemini: command_exists("gemini"),
+    })
+    .await
+    .map_err(|e| InstallerError::Custom(e.to_string()))
+}
+
+/// Model names are passed on the command line: keep them to a safe alphabet.
+fn is_safe_model(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= 64
+        && model
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_' || c == '[' || c == ']')
+}
+
 fn is_safe_session_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
@@ -257,6 +327,120 @@ fn parse_line(line: &str) -> Vec<AgentEvent> {
     out
 }
 
+/// Turn one `codex exec --json` line into UI events.
+fn parse_codex_line(line: &str) -> Vec<AgentEvent> {
+    let mut out = Vec::new();
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+        return out;
+    };
+    match v.get("type").and_then(|t| t.as_str()) {
+        Some("thread.started") => {
+            if let Some(id) = v.get("thread_id").and_then(|s| s.as_str()) {
+                out.push(AgentEvent::Session { session_id: id.to_string() });
+            }
+        }
+        Some("item.completed") => {
+            let item = &v["item"];
+            match item.get("type").and_then(|t| t.as_str()) {
+                Some("agent_message") | Some("assistant_message") => {
+                    if let Some(text) = item.get("text").and_then(|t| t.as_str()) {
+                        if !text.trim().is_empty() {
+                            out.push(AgentEvent::Text { text: text.to_string() });
+                        }
+                    }
+                }
+                Some("command_execution") => out.push(AgentEvent::Tool {
+                    name: "commande".into(),
+                    detail: item.get("command").and_then(|c| c.as_str()).unwrap_or("").chars().take(120).collect(),
+                }),
+                Some("file_change") => out.push(AgentEvent::Tool {
+                    name: "fichier".into(),
+                    detail: item
+                        .pointer("/changes/0/path")
+                        .and_then(|c| c.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                }),
+                Some("mcp_tool_call") => out.push(AgentEvent::Tool {
+                    name: format!(
+                        "mcp__{}__{}",
+                        item.get("server").and_then(|c| c.as_str()).unwrap_or("mcp"),
+                        item.get("tool").and_then(|c| c.as_str()).unwrap_or("tool")
+                    ),
+                    detail: String::new(),
+                }),
+                _ => {}
+            }
+        }
+        Some("turn.failed") | Some("error") => {
+            let msg = v
+                .pointer("/error/message")
+                .or_else(|| v.get("message"))
+                .and_then(|m| m.as_str())
+                .unwrap_or("Codex a rencontré une erreur")
+                .to_string();
+            out.push(AgentEvent::Error { message: msg });
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Gemini CLI streams assistant text in chunks: they are joined into one message.
+#[derive(Default)]
+struct GeminiParser {
+    text: String,
+}
+
+impl GeminiParser {
+    fn flush(&mut self, out: &mut Vec<AgentEvent>) {
+        if !self.text.trim().is_empty() {
+            out.push(AgentEvent::Text { text: std::mem::take(&mut self.text) });
+        }
+        self.text.clear();
+    }
+
+    fn feed(&mut self, line: &str) -> Vec<AgentEvent> {
+        let mut out = Vec::new();
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            return out;
+        };
+        match v.get("type").and_then(|t| t.as_str()) {
+            Some("init") => {
+                if let Some(id) = v.get("session_id").and_then(|s| s.as_str()) {
+                    out.push(AgentEvent::Session { session_id: id.to_string() });
+                }
+            }
+            Some("message") => {
+                if v.get("role").and_then(|r| r.as_str()) == Some("assistant") {
+                    if let Some(text) = v.get("content").and_then(|c| c.as_str()) {
+                        self.text.push_str(text);
+                    }
+                }
+            }
+            Some("tool_use") => {
+                self.flush(&mut out);
+                out.push(AgentEvent::Tool {
+                    name: v.get("tool_name").and_then(|n| n.as_str()).unwrap_or("outil").to_string(),
+                    detail: v.get("parameters").map(tool_detail).unwrap_or_default(),
+                });
+            }
+            Some("error") => {
+                self.flush(&mut out);
+                let msg = v
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("Gemini a rencontré une erreur")
+                    .to_string();
+                out.push(AgentEvent::Error { message: msg });
+            }
+            Some("result") => self.flush(&mut out),
+            _ => {}
+        }
+        out
+    }
+}
+
 /// Send one message to an agent and stream the answer.
 /// Returns when the agent has finished its turn.
 #[tauri::command]
@@ -265,9 +449,14 @@ pub async fn agent_send(
     project_path: String,
     prompt: String,
     session_id: Option<String>,
+    engine: Option<String>,
+    model: Option<String>,
     on_event: Channel<AgentEvent>,
     state: tauri::State<'_, AgentsState>,
 ) -> Result<()> {
+    let engine = engine.unwrap_or_else(|| "claude".into());
+    let model = model.filter(|m| is_safe_model(m));
+    let session_id = session_id.filter(|id| is_safe_session_id(id));
     let project_path = crate::util::expand_tilde(&project_path);
     let children = state.children.clone();
 
@@ -287,19 +476,68 @@ Bash(mkdir .vaiana/playtest-lock),Bash(rmdir .vaiana/playtest-lock)",
         rules.push_str(BLENDER_RULES);
     }
 
-    let mut cmd = claude_command();
-    cmd.args([
-        "-p",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--permission-mode",
-        "acceptEdits",
-        "--allowedTools",
-        allowed.as_str(),
-        "--append-system-prompt",
-        rules.as_str(),
-    ]);
+    let mut prompt = prompt;
+    let mut cmd = match engine.as_str() {
+        "codex" => {
+            // Codex and Gemini read AGENTS.md / GEMINI.md themselves; the shared
+            // rules go at the top of the first message of the conversation.
+            if session_id.is_none() {
+                prompt = format!("{rules}\n\n---\n\n{prompt}");
+            }
+            let mut cmd = cli_command("codex");
+            cmd.args(["exec", "--json", "--full-auto", "--skip-git-repo-check"]);
+            if let Some(m) = model.as_deref() {
+                cmd.args(["--model", m]);
+            }
+            if let Some(id) = session_id.as_deref() {
+                cmd.args(["resume", id]);
+            }
+            cmd.arg("-");
+            cmd
+        }
+        "gemini" => {
+            if session_id.is_none() {
+                prompt = format!("{rules}\n\n---\n\n{prompt}");
+            }
+            let mut cmd = cli_command("gemini");
+            cmd.args(["--output-format", "stream-json", "--approval-mode", "auto_edit"]);
+            if let Some(m) = model.as_deref() {
+                cmd.args(["--model", m]);
+            }
+            if let Some(id) = session_id.as_deref() {
+                cmd.args(["--resume", id]);
+            }
+            cmd
+        }
+        _ => {
+            let mut cmd = claude_command();
+            cmd.args([
+                "-p",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--permission-mode",
+                "acceptEdits",
+                "--allowedTools",
+                allowed.as_str(),
+                "--append-system-prompt",
+                rules.as_str(),
+            ]);
+            if let Some(m) = model.as_deref() {
+                cmd.args(["--model", m]);
+            }
+            // Project-scoped MCP servers are not auto-trusted in headless mode:
+            // pass the project's .mcp.json explicitly so Studio tools are available.
+            let mcp_config = std::path::Path::new(&project_path).join(".mcp.json");
+            if mcp_config.exists() {
+                cmd.arg("--mcp-config").arg(&mcp_config);
+            }
+            if let Some(id) = session_id.as_deref() {
+                cmd.args(["--resume", id]);
+            }
+            cmd
+        }
+    };
     // Give the agent a PATH that contains the tools even when they were
     // installed after the app started (Git, Node.js, Claude Code) and Blender.
     {
@@ -314,26 +552,20 @@ Bash(mkdir .vaiana/playtest-lock),Bash(rmdir .vaiana/playtest-lock)",
             cmd.env("PATH", joined);
         }
     }
-    // Project-scoped MCP servers are not auto-trusted in headless mode:
-    // pass the project's .mcp.json explicitly so Studio tools are available.
-    let mcp_config = std::path::Path::new(&project_path).join(".mcp.json");
-    if mcp_config.exists() {
-        cmd.arg("--mcp-config").arg(&mcp_config);
-    }
-    if let Some(id) = session_id.as_deref() {
-        if is_safe_session_id(id) {
-            cmd.args(["--resume", id]);
-        }
-    }
     cmd.current_dir(&project_path)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
 
+    let engine_name = match engine.as_str() {
+        "codex" => "Codex",
+        "gemini" => "Gemini CLI",
+        _ => "Claude Code",
+    };
     let mut child = cmd.spawn().map_err(|e| {
         InstallerError::Custom(format!(
-            "Claude Code ne démarre pas ({e}). Relance l'app pour l'installer."
+            "{engine_name} ne démarre pas ({e}). Vérifie qu'il est installé et connecté."
         ))
     })?;
 
@@ -360,10 +592,20 @@ Bash(mkdir .vaiana/playtest-lock),Bash(rmdir .vaiana/playtest-lock)",
     });
 
     let mut got_done = false;
+    let mut gemini = GeminiParser::default();
+    let mut last_session: Option<String> = None;
     if let Some(stdout) = stdout {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
-            for event in parse_line(&line) {
+            let events = match engine.as_str() {
+                "codex" => parse_codex_line(&line),
+                "gemini" => gemini.feed(&line),
+                _ => parse_line(&line),
+            };
+            for event in events {
+                if let AgentEvent::Session { session_id } = &event {
+                    last_session = Some(session_id.clone());
+                }
                 if matches!(event, AgentEvent::Done { .. }) {
                     got_done = true;
                 }
@@ -375,10 +617,23 @@ Bash(mkdir .vaiana/playtest-lock),Bash(rmdir .vaiana/playtest-lock)",
     // The process is finished (or was killed by agent_stop, which already removed it).
     let child = children.lock().await.remove(&agent_id);
     let stopped_by_user = child.is_none();
+    let mut exit_ok = false;
     if let Some(mut child) = child {
-        let _ = child.wait().await;
+        exit_ok = child.wait().await.map(|s| s.success()).unwrap_or(false);
     }
     let stderr_text = stderr_task.await.unwrap_or_default();
+    let mut tail = Vec::new();
+    gemini.flush(&mut tail);
+    for event in tail {
+        let _ = on_event.send(event);
+    }
+
+    // Codex and Gemini have no final "result" event with a status: their end
+    // of stream is the end of the turn.
+    if !got_done && engine != "claude" && !stopped_by_user && exit_ok {
+        let _ = on_event.send(AgentEvent::Done { session_id: last_session.clone(), is_error: false });
+        got_done = true;
+    }
 
     if !got_done {
         if !stopped_by_user && !stderr_text.trim().is_empty() {
@@ -513,6 +768,32 @@ mod tests {
         prepare_playtest_lock(&path, true);
         assert!(!lock.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_codex_and_gemini_streams() {
+        let started = r#"{"type":"thread.started","thread_id":"0199a213-81c0"}"#;
+        assert!(matches!(&parse_codex_line(started)[..], [AgentEvent::Session { session_id }] if session_id == "0199a213-81c0"));
+        let msg = r#"{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"Fini"}}"#;
+        assert!(matches!(&parse_codex_line(msg)[..], [AgentEvent::Text { text }] if text == "Fini"));
+        let cmd = r#"{"type":"item.completed","item":{"type":"command_execution","command":"ls"}}"#;
+        assert!(matches!(&parse_codex_line(cmd)[..], [AgentEvent::Tool { detail, .. }] if detail == "ls"));
+
+        let mut g = GeminiParser::default();
+        assert!(matches!(&g.feed(r#"{"type":"init","session_id":"s1","model":"gemini"}"#)[..], [AgentEvent::Session { .. }]));
+        assert!(g.feed(r#"{"type":"message","role":"assistant","content":"Bon","delta":true}"#).is_empty());
+        assert!(g.feed(r#"{"type":"message","role":"assistant","content":"jour","delta":true}"#).is_empty());
+        let end = g.feed(r#"{"type":"result","status":"success"}"#);
+        assert!(matches!(&end[..], [AgentEvent::Text { text }] if text == "Bonjour"));
+    }
+
+    #[test]
+    fn accepts_only_safe_models() {
+        assert!(is_safe_model("opus"));
+        assert!(is_safe_model("claude-sonnet-5-5"));
+        assert!(is_safe_model("gemini-3.5-flash"));
+        assert!(!is_safe_model("opus && del"));
+        assert!(!is_safe_model(""));
     }
 
     #[test]

@@ -173,7 +173,7 @@ pub fn roxlit_mcp_json(project_name: &str) -> String {
 /// Context version — bump this whenever ai_context() content changes significantly.
 /// ensure_ai_context() compares this against the marker in the existing file to decide
 /// whether to regenerate. Format: same as Cargo.toml version.
-pub const CONTEXT_VERSION: &str = "0.13.0";
+pub const CONTEXT_VERSION: &str = "0.14.0";
 
 /// Marker prefix used to embed the version in the generated context file.
 /// Must be a comment that AI tools will ignore but we can parse.
@@ -715,6 +715,12 @@ Aim for the polish of a front-page Roblox game: consistent art style, clean UI t
 
 ### Admin console
 Every project has an F2 admin console (`vaiana-admin-console` skill). Add a test command for each new system you build.
+
+### Notes shared with the user
+The `notes/` folder holds Markdown notes the user reads and edits in Vaiana Coding (ideas, balance, plans, launch reports). Read the notes that concern your task before starting. When you make an important decision or finish a feature, add one short dated line to `notes/journal.md`. Never delete the user's notes.
+
+### Versions
+Vaiana Coding saves the project with Git after each finished agent task, and the user marks published versions as releases (tags `v1`, `v2`…). Never rewrite Git history, never switch branches yourself: the user does it from the Versions page.
 
 ## IMPORTANT: Use Existing Community Systems for Complex Features
 
