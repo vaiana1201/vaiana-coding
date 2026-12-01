@@ -117,8 +117,25 @@ pub async fn start_rojo(
     }
 
     let aftman_toml = project_dir.join("aftman.toml");
+    // Rojo 7.7 Studio plugins cannot talk to a 7.4 server: move old projects up.
+    if let Ok(content) = std::fs::read_to_string(&aftman_toml) {
+        if content.contains("rojo-rbx/rojo@7.4.") {
+            let upgraded = content
+                .lines()
+                .map(|line| {
+                    if line.contains("rojo-rbx/rojo@7.4.") {
+                        "rojo = \"rojo-rbx/rojo@7.7.1\"".to_string()
+                    } else {
+                        line.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let _ = std::fs::write(&aftman_toml, upgraded + "\n");
+        }
+    }
     if !aftman_toml.exists() {
-        std::fs::write(&aftman_toml, "[tools]\nrojo = \"rojo-rbx/rojo@7.4.4\"\n")
+        std::fs::write(&aftman_toml, "[tools]\nrojo = \"rojo-rbx/rojo@7.7.1\"\n")
             .map_err(|e| InstallerError::Custom(format!(
                 "Failed to write aftman.toml at {}: {e}", aftman_toml.display()
             )))?;

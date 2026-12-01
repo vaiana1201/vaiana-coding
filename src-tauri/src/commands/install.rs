@@ -447,7 +447,7 @@ async fn install_rojo(config: &InstallConfig, on_event: &Channel<SetupEvent>) ->
     let aftman_toml = project_path.join("aftman.toml");
     std::fs::write(
         &aftman_toml,
-        "[tools]\nrojo = \"rojo-rbx/rojo@7.4.4\"\n",
+        "[tools]\nrojo = \"rojo-rbx/rojo@7.7.1\"\n",
     )?;
 
     // Use the full path to aftman since it may not be in PATH yet
