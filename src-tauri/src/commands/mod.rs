@@ -8,5 +8,6 @@ pub mod places;
 pub mod rojo;
 pub mod setup;
 pub mod update;
+pub mod workspace;
 mod context;
 mod project;

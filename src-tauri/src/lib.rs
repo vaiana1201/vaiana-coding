@@ -182,6 +182,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(commands::rojo::RojoProcess::default())
         .manage(commands::agents::AgentsState::default())
         .manage(commands::logs::LoggerState::default())
@@ -210,6 +211,14 @@ pub fn run() {
             commands::agents::git_info,
             commands::agents::git_checkpoint,
             commands::agents::detect_blender,
+            commands::agents::detect_engines,
+            commands::workspace::list_notes,
+            commands::workspace::read_note,
+            commands::workspace::write_note,
+            commands::workspace::list_versions,
+            commands::workspace::create_release,
+            commands::workspace::start_hotfix,
+            commands::workspace::finish_hotfix,
             commands::places::link_place,
             commands::places::open_place_in_studio,
             commands::setup::check_prereqs,

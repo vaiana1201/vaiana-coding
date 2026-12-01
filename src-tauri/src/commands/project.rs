@@ -21,7 +21,7 @@ pub fn create_project(project_path: &str, project_name: &str) -> Result<()> {
     // Aftman tool manifest (tells aftman which rojo version to use)
     fs::write(
         root.join("aftman.toml"),
-        "[tools]\nrojo = \"rojo-rbx/rojo@7.4.4\"\n",
+        "[tools]\nrojo = \"rojo-rbx/rojo@7.7.1\"\n",
     )?;
 
     // Rojo project config
